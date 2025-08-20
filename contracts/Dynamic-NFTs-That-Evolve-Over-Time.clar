@@ -1,0 +1,205 @@
+(define-non-fungible-token evolving-nft uint)
+
+(define-constant CONTRACT-OWNER tx-sender)
+(define-constant ERR-NOT-OWNER (err u100))
+(define-constant ERR-NOT-FOUND (err u101))
+(define-constant ERR-ALREADY-MINTED (err u102))
+(define-constant ERR-NOT-TOKEN-OWNER (err u103))
+(define-constant ERR-INVALID-TOKEN-ID (err u104))
+
+(define-data-var last-token-id uint u0)
+(define-data-var base-uri (string-ascii 256) "")
+
+(define-map token-metadata 
+  uint 
+  {
+    owner: principal,
+    name: (string-ascii 64),
+    description: (string-ascii 256),
+    image: (string-ascii 256),
+    created-at: uint,
+    evolution-stage: uint,
+    last-evolved: uint
+  }
+)
+
+(define-map evolution-stages
+  uint
+  {
+    stage-name: (string-ascii 32),
+    blocks-required: uint,
+    image-url: (string-ascii 256),
+    description: (string-ascii 256)
+  }
+)
+
+(define-private (get-current-evolution-stage (token-id uint))
+  (let (
+    (token-data (unwrap! (map-get? token-metadata token-id) u0))
+    (created-block (get created-at token-data))
+    (current-block stacks-block-height)
+    (blocks-passed (- current-block created-block))
+  )
+    (if (<= blocks-passed u1000) u1
+      (if (<= blocks-passed u5000) u2
+        (if (<= blocks-passed u10000) u3
+          (if (<= blocks-passed u25000) u4
+            u5
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-private (should-evolve (token-id uint))
+  (let (
+    (token-data (unwrap! (map-get? token-metadata token-id) false))
+    (current-stage (get-current-evolution-stage token-id))
+    (token-stage (get evolution-stage token-data))
+  )
+    (> current-stage token-stage)
+  )
+)
+
+(define-public (mint-nft (recipient principal) (name (string-ascii 64)) (description (string-ascii 256)))
+  (let (
+    (new-token-id (+ (var-get last-token-id) u1))
+  )
+    (try! (nft-mint? evolving-nft new-token-id recipient))
+    (var-set last-token-id new-token-id)
+    (map-set token-metadata new-token-id {
+      owner: recipient,
+      name: name,
+      description: description,
+      image: "stage1.png",
+      created-at: stacks-block-height,
+      evolution-stage: u1,
+      last-evolved: stacks-block-height
+    })
+    (ok new-token-id)
+  )
+)
+
+(define-public (evolve-nft (token-id uint))
+  (let (
+    (token-data (unwrap! (map-get? token-metadata token-id) ERR-NOT-FOUND))
+    (token-owner (unwrap! (nft-get-owner? evolving-nft token-id) ERR-NOT-FOUND))
+  )
+    (asserts! (is-eq tx-sender token-owner) ERR-NOT-TOKEN-OWNER)
+    (asserts! (should-evolve token-id) (err u105))
+    
+    (let (
+      (new-stage (get-current-evolution-stage token-id))
+      (stage-info (unwrap! (map-get? evolution-stages new-stage) (err u106)))
+    )
+      (map-set token-metadata token-id (merge token-data {
+        evolution-stage: new-stage,
+        last-evolved: stacks-block-height,
+        image: (get image-url stage-info),
+        description: (get description stage-info)
+      }))
+      (ok true)
+    )
+  )
+)
+
+(define-public (transfer (token-id uint) (sender principal) (recipient principal))
+  (begin
+    (asserts! (is-eq tx-sender sender) ERR-NOT-TOKEN-OWNER)
+    (asserts! (is-some (nft-get-owner? evolving-nft token-id)) ERR-NOT-FOUND)
+    (try! (nft-transfer? evolving-nft token-id sender recipient))
+    (match (map-get? token-metadata token-id)
+      token-data (map-set token-metadata token-id (merge token-data {owner: recipient}))
+      false
+    )
+    (ok true)
+  )
+)
+
+(define-public (set-base-uri (uri (string-ascii 256)))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-OWNER)
+    (var-set base-uri uri)
+    (ok true)
+  )
+)
+
+(define-public (set-evolution-stage (stage uint) (name (string-ascii 32)) (blocks uint) (image (string-ascii 256)) (desc (string-ascii 256)))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-OWNER)
+    (map-set evolution-stages stage {
+      stage-name: name,
+      blocks-required: blocks,
+      image-url: image,
+      description: desc
+    })
+    (ok true)
+  )
+)
+
+(define-read-only (get-last-token-id)
+  (var-get last-token-id)
+)
+
+(define-read-only (get-token-uri (token-id uint))
+  (match (map-get? token-metadata token-id)
+    token-data (ok (some (concat (var-get base-uri) (get image token-data))))
+    (ok none)
+  )
+)
+
+(define-read-only (get-owner (token-id uint))
+  (ok (nft-get-owner? evolving-nft token-id))
+)
+
+(define-read-only (get-token-metadata (token-id uint))
+  (map-get? token-metadata token-id)
+)
+
+(define-read-only (get-evolution-info (token-id uint))
+  (let (
+    (current-stage (get-current-evolution-stage token-id))
+    (token-data (map-get? token-metadata token-id))
+  )
+    {
+      current-evolution-stage: current-stage,
+      can-evolve: (should-evolve token-id),
+      token-data: token-data
+    }
+  )
+)
+
+(define-read-only (get-stage-info (stage uint))
+  (map-get? evolution-stages stage)
+)
+
+(define-read-only (get-blocks-until-evolution (token-id uint))
+  (let (
+    (token-data (unwrap! (map-get? token-metadata token-id) none))
+    (created-block (get created-at token-data))
+    (current-block stacks-block-height)
+    (blocks-passed (- current-block created-block))
+    (current-stage (get evolution-stage token-data))
+  )
+    (if (is-eq current-stage u1)
+      (some (if (>= blocks-passed u1000) u0 (- u1000 blocks-passed)))
+      (if (is-eq current-stage u2)
+        (some (if (>= blocks-passed u5000) u0 (- u5000 blocks-passed)))
+        (if (is-eq current-stage u3)
+          (some (if (>= blocks-passed u10000) u0 (- u10000 blocks-passed)))
+          (if (is-eq current-stage u4)
+            (some (if (>= blocks-passed u25000) u0 (- u25000 blocks-passed)))
+            (some u0)
+          )
+        )
+      )
+    )
+  )
+)
+
+(map-set evolution-stages u1 {stage-name: "Seed", blocks-required: u0, image-url: "seed.png", description: "A tiny seed ready to grow"})
+(map-set evolution-stages u2 {stage-name: "Sprout", blocks-required: u1000, image-url: "sprout.png", description: "First leaves emerging from soil"})
+(map-set evolution-stages u3 {stage-name: "Sapling", blocks-required: u5000, image-url: "sapling.png", description: "Young tree growing strong"})
+(map-set evolution-stages u4 {stage-name: "Tree", blocks-required: u10000, image-url: "tree.png", description: "Mature tree with full branches"})
+(map-set evolution-stages u5 {stage-name: "Ancient", blocks-required: u25000, image-url: "ancient.png", description: "Wise ancient tree with mystical powers"})
