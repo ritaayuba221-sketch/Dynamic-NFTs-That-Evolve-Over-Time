@@ -7,6 +7,10 @@
 (define-constant ERR-NOT-TOKEN-OWNER (err u103))
 (define-constant ERR-INVALID-TOKEN-ID (err u104))
 
+(define-constant ERR-SAME-PARENTS (err u110))
+(define-constant ERR-INVALID-STAGE (err u111))
+(define-constant ERR-NOT-BOTH-OWNERS (err u112))
+
 (define-data-var last-token-id uint u0)
 (define-data-var base-uri (string-ascii 256) "")
 
@@ -203,3 +207,50 @@
 (map-set evolution-stages u3 {stage-name: "Sapling", blocks-required: u5000, image-url: "sapling.png", description: "Young tree growing strong"})
 (map-set evolution-stages u4 {stage-name: "Tree", blocks-required: u10000, image-url: "tree.png", description: "Mature tree with full branches"})
 (map-set evolution-stages u5 {stage-name: "Ancient", blocks-required: u25000, image-url: "ancient.png", description: "Wise ancient tree with mystical powers"})
+
+
+(define-map token-ancestry
+  uint
+  { parent1: uint, parent2: uint }
+)
+
+(define-read-only (get-ancestry (token-id uint))
+  (map-get? token-ancestry token-id)
+)
+
+(define-public (fuse-nfts (token-id-a uint) (token-id-b uint))
+  (begin
+    (asserts! (not (is-eq token-id-a token-id-b)) ERR-SAME-PARENTS)
+    (let (
+      (owner-a (unwrap! (nft-get-owner? evolving-nft token-id-a) ERR-NOT-FOUND))
+      (owner-b (unwrap! (nft-get-owner? evolving-nft token-id-b) ERR-NOT-FOUND))
+    )
+      (asserts! (and (is-eq owner-a tx-sender) (is-eq owner-b tx-sender))
+                ERR-NOT-BOTH-OWNERS)
+      (let (
+        (meta-a (unwrap! (map-get? token-metadata token-id-a) ERR-NOT-FOUND))
+        (meta-b (unwrap! (map-get? token-metadata token-id-b) ERR-NOT-FOUND))
+      )
+        (asserts!
+          (and (>= (get evolution-stage meta-a) u4)
+               (>= (get evolution-stage meta-b) u4))
+          ERR-INVALID-STAGE)
+        (let ((new-id (+ (var-get last-token-id) u1)))
+          (try! (nft-mint? evolving-nft new-id tx-sender))
+          (var-set last-token-id new-id)
+          (map-set token-metadata new-id {
+            owner: tx-sender,
+            name: "Mystic Seed",
+            description: "A rare seed born from fusion",
+            image: "mystic-seed.png",
+            created-at: stacks-block-height,
+            evolution-stage: u1,
+            last-evolved: stacks-block-height
+          })
+          (map-set token-ancestry new-id { parent1: token-id-a, parent2: token-id-b })
+          (ok new-id)
+        )
+      )
+    )
+  )
+)
