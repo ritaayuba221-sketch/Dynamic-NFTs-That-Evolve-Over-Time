@@ -11,6 +11,13 @@
 (define-constant ERR-INVALID-STAGE (err u111))
 (define-constant ERR-NOT-BOTH-OWNERS (err u112))
 
+(define-constant STAGE-1-BOOST u200)
+(define-constant STAGE-2-BOOST u600)
+(define-constant STAGE-3-BOOST u1500)
+(define-constant STAGE-4-BOOST u3500)
+(define-constant STAGE-5-BOOST u8000)
+(define-constant ERR-CANNOT-BURN-SAME (err u120))
+
 (define-data-var last-token-id uint u0)
 (define-data-var base-uri (string-ascii 256) "")
 
@@ -249,6 +256,74 @@
           })
           (map-set token-ancestry new-id { parent1: token-id-a, parent2: token-id-b })
           (ok new-id)
+        )
+      )
+    )
+  )
+)
+
+(define-map evolution-boost-points uint uint)
+
+
+(define-private (calculate-boost-value (stage uint))
+  (if (is-eq stage u1) STAGE-1-BOOST
+    (if (is-eq stage u2) STAGE-2-BOOST
+      (if (is-eq stage u3) STAGE-3-BOOST
+        (if (is-eq stage u4) STAGE-4-BOOST
+          (if (is-eq stage u5) STAGE-5-BOOST u0)
+        )
+      )
+    )
+  )
+)
+
+(define-public (burn-for-boost (sacrifice-token-id uint) (target-token-id uint))
+  (begin
+    (asserts! (not (is-eq sacrifice-token-id target-token-id)) ERR-CANNOT-BURN-SAME)
+    (let (
+      (sacrifice-owner (unwrap! (nft-get-owner? evolving-nft sacrifice-token-id) ERR-NOT-FOUND))
+      (target-owner (unwrap! (nft-get-owner? evolving-nft target-token-id) ERR-NOT-FOUND))
+      (sacrifice-meta (unwrap! (map-get? token-metadata sacrifice-token-id) ERR-NOT-FOUND))
+    )
+      (asserts! (and (is-eq sacrifice-owner tx-sender) (is-eq target-owner tx-sender)) ERR-NOT-TOKEN-OWNER)
+      (let (
+        (sacrifice-stage (get evolution-stage sacrifice-meta))
+        (boost-value (calculate-boost-value sacrifice-stage))
+        (current-boost (default-to u0 (map-get? evolution-boost-points target-token-id)))
+      )
+        (try! (nft-burn? evolving-nft sacrifice-token-id tx-sender))
+        (map-delete token-metadata sacrifice-token-id)
+        (map-set evolution-boost-points target-token-id (+ current-boost boost-value))
+        (ok boost-value)
+      )
+    )
+  )
+)
+
+(define-read-only (get-boost-points (token-id uint))
+  (default-to u0 (map-get? evolution-boost-points token-id))
+)
+
+(define-read-only (get-blocks-until-evolution-with-boost (token-id uint))
+  (let (
+    (token-data (unwrap! (map-get? token-metadata token-id) none))
+    (created-block (get created-at token-data))
+    (current-block stacks-block-height)
+    (blocks-passed (- current-block created-block))
+    (current-stage (get evolution-stage token-data))
+    (boost-points (get-boost-points token-id))
+    (effective-blocks (+ blocks-passed boost-points))
+  )
+    (if (is-eq current-stage u1)
+      (some (if (>= effective-blocks u1000) u0 (- u1000 effective-blocks)))
+      (if (is-eq current-stage u2)
+        (some (if (>= effective-blocks u5000) u0 (- u5000 effective-blocks)))
+        (if (is-eq current-stage u3)
+          (some (if (>= effective-blocks u10000) u0 (- u10000 effective-blocks)))
+          (if (is-eq current-stage u4)
+            (some (if (>= effective-blocks u25000) u0 (- u25000 effective-blocks)))
+            (some u0)
+          )
         )
       )
     )
