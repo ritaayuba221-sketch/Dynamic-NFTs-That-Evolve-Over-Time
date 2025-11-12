@@ -18,6 +18,12 @@
 (define-constant STAGE-5-BOOST u8000)
 (define-constant ERR-CANNOT-BURN-SAME (err u120))
 
+(define-constant ERR-RENTAL-ACTIVE (err u130))
+(define-constant ERR-NOT-LENDER (err u131))
+(define-constant ERR-RENTAL-NOT-EXPIRED (err u132))
+(define-constant ERR-NO-RENTAL (err u133))
+
+
 (define-data-var last-token-id uint u0)
 (define-data-var base-uri (string-ascii 256) "")
 
@@ -31,6 +37,15 @@
     created-at: uint,
     evolution-stage: uint,
     last-evolved: uint
+  }
+)
+
+(define-map token-rentals
+  uint
+  {
+    lender: principal,
+    borrower: principal,
+    expires-at: uint
   }
 )
 
@@ -326,6 +341,61 @@
           )
         )
       )
+    )
+  )
+)
+
+
+(define-public (lend-nft (token-id uint) (borrower principal) (duration-blocks uint))
+  (let (
+    (token-owner (unwrap! (nft-get-owner? evolving-nft token-id) ERR-NOT-FOUND))
+    (existing-rental (map-get? token-rentals token-id))
+  )
+    (asserts! (is-eq tx-sender token-owner) ERR-NOT-TOKEN-OWNER)
+    (asserts! (is-none existing-rental) ERR-RENTAL-ACTIVE)
+    (map-set token-rentals token-id {
+      lender: tx-sender,
+      borrower: borrower,
+      expires-at: (+ stacks-block-height duration-blocks)
+    })
+    (ok true)
+  )
+)
+
+(define-public (claim-back-nft (token-id uint))
+  (let (
+    (rental-data (unwrap! (map-get? token-rentals token-id) ERR-NO-RENTAL))
+  )
+    (asserts! (is-eq tx-sender (get lender rental-data)) ERR-NOT-LENDER)
+    (asserts! (>= stacks-block-height (get expires-at rental-data)) ERR-RENTAL-NOT-EXPIRED)
+    (map-delete token-rentals token-id)
+    (ok true)
+  )
+)
+
+(define-public (cancel-rental (token-id uint))
+  (let (
+    (rental-data (unwrap! (map-get? token-rentals token-id) ERR-NO-RENTAL))
+  )
+    (asserts! (is-eq tx-sender (get lender rental-data)) ERR-NOT-LENDER)
+    (map-delete token-rentals token-id)
+    (ok true)
+  )
+)
+
+(define-read-only (get-rental-info (token-id uint))
+  (map-get? token-rentals token-id)
+)
+
+(define-read-only (is-rented (token-id uint))
+  (let (
+    (rental-data (map-get? token-rentals token-id))
+  )
+    (if (is-some rental-data)
+      (let ((rental (unwrap-panic rental-data)))
+        (< stacks-block-height (get expires-at rental))
+      )
+      false
     )
   )
 )
